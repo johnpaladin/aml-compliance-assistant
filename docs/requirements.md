@@ -105,4 +105,23 @@ The client is fictional, so the portfolio build proceeds on these assumptions un
 - Standalone web app; Teams integration is a later option.
 - The provisional targets above are used as eval pass thresholds.
 - Scope of v1 data: Taiwan AML/KYC regulations plus fictional internal SOPs; sanctions lookup stays in phase 2.
-- Deployment: GCP, Taiwan region (asia-east1).
+- Deployment: GCP, Taiwan region (asia-east1); answer generation in Tokyo (asia-northeast1), see Architecture decisions.
+
+## Architecture decisions
+
+Decisions made during the build, with the reason and when to revisit each.
+
+### 1. Answer generation runs in Tokyo; everything else stays in Taiwan
+
+- **Decision**: embeddings, retrieval and the API run in asia-east1 (Taiwan); only the Gemini call that writes the answer goes to asia-northeast1 (Tokyo).
+- **Why**: tested on 2026-12-01 — asia-east1 serves gemini-embedding-001 but returns 404 for every Gemini generation model tried (2.5, 3.5 and 3.7 Flash). Tokyo serves gemini-3.5-flash and is the closest region that does.
+- **Cost / risk**: each request sends the user's question and three public regulation excerpts to Tokyo. This conflicts with the data residency constraint if a question contains customer data.
+- **Mitigation before production**: mask personal data in Taiwan before the call (guardrails, week 5), and confirm with Information Security whether cross-border processing of masked questions is acceptable.
+- **Revisit when**: Gemini generation becomes available in asia-east1.
+
+### 2. No vector database in v1
+
+- **Decision**: chunk vectors are kept in a file (`chunks.jsonl`), loaded into memory at startup, and searched with cosine similarity in NumPy.
+- **Why**: the v1 corpus is 105 chunks; an in-memory search takes milliseconds. Cloud SQL (pgvector) and Vertex AI Vector Search both bill while idle, which is not justified at this size.
+- **Cost / risk**: updating the corpus means re-running ingestion and redeploying; no per-user filtering.
+- **Revisit when**: the corpus grows to thousands of chunks, documents must update without a redeploy, or answers must be filtered by the user's role. pgvector is the first choice then, since it also stores metadata for filtering.
