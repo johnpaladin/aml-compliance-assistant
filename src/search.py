@@ -20,15 +20,32 @@ def load_chunks():
         return [json.loads(line) for line in f]
 
 
-def embed_query(question):
+def make_client(location=None):
+    """建立 Vertex AI client。region 預設讀 GOOGLE_CLOUD_LOCATION，沒設就用 asia-east1（台灣）。"""
     from google import genai
-    from google.genai.types import EmbedContentConfig
+    from google.genai.types import HttpOptions, HttpRetryOptions
 
-    client = genai.Client(
+    # 遇到 429（額度用完 / 共用資源忙碌）或 5xx 時自動重試：
+    # 等 1 秒、2 秒、4 秒…（指數退避），最多試 4 次，每次最多等 10 秒
+    retry = HttpRetryOptions(
+        attempts=4,
+        initial_delay=1.0,
+        max_delay=10.0,
+        http_status_codes=[429, 500, 502, 503, 504],
+    )
+    return genai.Client(
         vertexai=True,
         project=os.environ["GOOGLE_CLOUD_PROJECT"],
-        location=os.environ.get("GOOGLE_CLOUD_LOCATION", "us-central1"),
+        location=location or os.environ.get("GOOGLE_CLOUD_LOCATION", "asia-east1"),
+        http_options=HttpOptions(retry_options=retry),
     )
+
+
+def embed_query(question, client=None):
+    """client 可以從外面傳進來（API 會重複用同一個），沒傳就自己建。"""
+    from google.genai.types import EmbedContentConfig
+
+    client = client or make_client()
     resp = client.models.embed_content(
         model=EMBED_MODEL,
         contents=question,

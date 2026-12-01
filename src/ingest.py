@@ -96,7 +96,7 @@ def embed_all(chunks):
     client = genai.Client(
         vertexai=True,
         project=os.environ["GOOGLE_CLOUD_PROJECT"],
-        location=os.environ.get("GOOGLE_CLOUD_LOCATION", "us-central1"),
+        location=os.environ.get("GOOGLE_CLOUD_LOCATION", "asia-east1"),
     )
     config = EmbedContentConfig(
         task_type="RETRIEVAL_DOCUMENT",   # 告訴模型：這是要被搜尋的文件
