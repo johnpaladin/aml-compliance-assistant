@@ -125,3 +125,10 @@ Decisions made during the build, with the reason and when to revisit each.
 - **Why**: the v1 corpus is 105 chunks; an in-memory search takes milliseconds. Cloud SQL (pgvector) and Vertex AI Vector Search both bill while idle, which is not justified at this size.
 - **Cost / risk**: updating the corpus means re-running ingestion and redeploying; no per-user filtering.
 - **Revisit when**: the corpus grows to thousands of chunks, documents must update without a redeploy, or answers must be filtered by the user's role. pgvector is the first choice then, since it also stores metadata for filtering.
+
+### 3. The service is private by default, with least-privilege access
+
+- **Decision**: Cloud Run requires authentication (`--no-allow-unauthenticated`); the service runs as a dedicated service account (`aml-assistant-run`) that holds only `roles/aiplatform.user`; at most one instance runs (`--max-instances=1`).
+- **Why**: every `/ask` call costs money and the corpus is meant for bank staff, so the endpoint should not be open to the internet. The default compute service account has broad project permissions; the API only needs to call Vertex AI.
+- **Cost / risk**: testing needs an identity token (`gcloud run services proxy` locally); one instance limits throughput to what a single container can serve.
+- **Revisit when**: staff need browser access (put Identity-Aware Proxy in front, week 6), another service calls the API (grant its service account `roles/run.invoker`), or load exceeds one instance.
