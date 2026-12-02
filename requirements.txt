@@ -1,4 +1,5 @@
-google-genai
-numpy
-fastapi
-uvicorn[standard]
+fastapi==0.162.5
+google-genai==2.33.0
+numpy==2.2.6
+pydantic==2.14.3
+uvicorn[standard]==0.54.0
