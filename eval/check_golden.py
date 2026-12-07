@@ -35,6 +35,8 @@ def main():
         if r["category"] not in CATEGORIES:
             errors.append(f"{rid}: unknown category {r['category']}")
         # 應拒答的題目不該有應引用條文；應回答的題目一定要有
+        if not isinstance(r.get("bonus_facts", []), list):
+            errors.append(f"{rid}: bonus_facts must be a list")
         if r["should_answer"] and not r["expected_articles"]:
             errors.append(f"{rid}: answerable question needs expected_articles")
         if not r["should_answer"] and r["expected_articles"]:
