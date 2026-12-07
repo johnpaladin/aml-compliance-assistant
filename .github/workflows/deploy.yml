@@ -7,6 +7,7 @@ on:
     paths-ignore:          # 只改文件時不必重新部署
       - "docs/**"
       - "**.md"
+      - "eval/**"
   workflow_dispatch:
 
 # id-token: write 讓 GitHub 能簽發身分證明給 GCP（WIF 必要）
