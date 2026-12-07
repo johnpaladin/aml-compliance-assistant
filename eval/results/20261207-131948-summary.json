@@ -1,0 +1,40 @@
+{
+  "run_at": "2026-12-07T13:20:27",
+  "questions": 3,
+  "top_k": 3,
+  "model": "gemini-3.5-flash",
+  "model_location": "asia-northeast1",
+  "judge": "gemini-3.5-flash",
+  "metrics": {
+    "retrieval_hit_rate": 1.0,
+    "retrieval_all_found_rate": 1.0,
+    "answer_accuracy": 0.667,
+    "citation_accuracy": 1.0,
+    "correct_refusal_rate": null,
+    "false_refusal_rate": 0.0,
+    "latency_p95_seconds": 13.11
+  },
+  "targets": {
+    "retrieval_hit_rate": 0.9,
+    "answer_accuracy": 0.85,
+    "citation_accuracy": 0.95,
+    "correct_refusal_rate": 0.95,
+    "latency_p95_seconds": 5.0
+  },
+  "passed": {
+    "retrieval_hit_rate": true,
+    "answer_accuracy": false,
+    "citation_accuracy": true,
+    "latency_p95_seconds": false
+  },
+  "by_category": {
+    "definition": {
+      "n": 3,
+      "retrieval_hit_rate": 1.0,
+      "answer_accuracy": 0.667
+    }
+  },
+  "failed": 0,
+  "failed_ids": [],
+  "golden_sha": "df32b5f765aa"
+}

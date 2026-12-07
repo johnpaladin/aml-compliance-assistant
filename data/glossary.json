@@ -1,0 +1,28 @@
+[
+  {
+    "pcode": "G0380252",
+    "term": "a certain amount",
+    "pattern": "\\bcertain amount\\b",
+    "definition": "NT$500,000 (including the foreign currency equivalent thereof)",
+    "defined_in": "2",
+    "zh": "一定金額：指新臺幣五十萬元（含等值外幣）"
+  },
+  {
+    "pcode": "G0380252",
+    "term": "a certain quantity",
+    "pattern": "\\bcertain (quantity|number)\\b",
+    "definition": "50 electronic stored value cards",
+    "defined_in": "2",
+    "zh": "一定數量：指五十張儲值卡",
+    "note": "The English translation of Article 3 says 'a certain number'; the Chinese uses 一定數量 in both places, so both spellings map to the same definition."
+  },
+  {
+    "pcode": "I0030047",
+    "term": "the competent authority",
+    "pattern": "(?<!central )\\bcompetent authority",
+    "definition": "the Ministry of Justice",
+    "defined_in": "2",
+    "zh": "本法之主管機關為法務部",
+    "note": "Excludes 'central competent authority (in charge of the relevant industry)', which is a different body."
+  }
+]

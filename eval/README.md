@@ -34,3 +34,4 @@ Every run records `golden_sha` in its summary. Scores are only comparable betwee
 
 - **v1.0** (2026-12-07): 30 questions.
 - **v1.1** (2026-12-07): after the first full run, moved facts the question did not ask for into `bonus_facts` (q003 "publish", q013 "attempted transactions", q018 "Investigation Bureau"). Citation accuracy now excludes refusals. Made before any system change, so v1.1 is the baseline.
+- **Harness change** (2026-12-07, same set v1.1): with definition injection, a chunk carries definitions from another article (`injected_from`). Retrieval hit rate now counts those articles as retrieved, because the model reads them. Runs before this change only count the chunk's own article.

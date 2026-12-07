@@ -51,6 +51,7 @@ class Source(BaseModel):
     article: str
     score: float
     url: str
+    definitions_from: list[str] = []   # 這段有注入哪幾條的定義，例如 ["G0380252-2"]
 
 
 class AskResponse(BaseModel):
@@ -82,7 +83,8 @@ def build_prompt(question, hits):
     """把檢索到的法條編號成 [1] [2] [3]，接在問題前面。"""
     blocks = []
     for label, (_, c) in enumerate(hits, start=1):
-        blocks.append(f"[{label}] {c['text']}")
+        # context_text = 原文 + 注入的定義（例如「一定金額」= NT$500,000）；舊的 chunks 沒有這欄就用原文
+        blocks.append(f"[{label}] {c.get('context_text', c['text'])}")
     excerpts = "\n\n---\n\n".join(blocks)
     return f"Regulation excerpts:\n\n{excerpts}\n\nQuestion: {question}"
 
@@ -124,7 +126,8 @@ def ask(req: AskRequest):
 
     sources = [
         Source(label=label, id=c["id"], title=c["title"], article=c["article"],
-               score=round(score, 3), url=c["source"])
+               score=round(score, 3), url=c["source"],
+               definitions_from=c.get("injected_from", []))
         for label, (score, c) in enumerate(hits, start=1)
     ]
     return AskResponse(answer=answer, sources=sources, model=GEN_MODEL, model_location=GEN_LOCATION)

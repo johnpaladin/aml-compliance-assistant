@@ -107,6 +107,11 @@ def article_key(chunk):
     return f"{chunk['pcode']}-{chunk['article']}"
 
 
+def articles_in(chunk):
+    """這塊實際帶給模型的條文：本身那條 + 注入定義的來源條文。"""
+    return [article_key(chunk)] + chunk.get("injected_from", [])
+
+
 def is_refusal(answer, lang):
     """拒答就是回固定那一句；用「包含」而不是「等於」，容忍前後多了空白或句號。"""
     return REFUSALS[lang].rstrip("。.") in answer
@@ -120,7 +125,8 @@ def cited_labels(answer):
 def judge(client, item, hits, answer):
     from google.genai.types import GenerateContentConfig
 
-    excerpts = "\n\n".join(f"[{i}] {c['text']}" for i, (_, c) in enumerate(hits, start=1))
+    # judge 要看到跟模型一樣的內容（含注入的定義），才判得出引用對不對
+    excerpts = "\n\n".join(f"[{i}] {c.get('context_text', c['text'])}" for i, (_, c) in enumerate(hits, start=1))
     prompt = JUDGE_PROMPT.format(
         question=item["question"],
         reference=item["reference_answer"],
@@ -141,13 +147,25 @@ def judge(client, item, hits, answer):
     return json.loads(resp.text)
 
 
+class StageError(Exception):
+    """記下是哪一步失敗（embedding／生成／judge），429 時才知道是哪個區域、哪個模型的額度不夠。"""
+
+
+def stage(name, fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except Exception as e:
+        raise StageError(f"{name}: {e!r}"[:300]) from e
+
+
 def evaluate_one(item, chunks, embed_client, gen_client, k, use_judge):
     t0 = time.perf_counter()
-    hits = search.top_k(search.embed_query(item["question"], client=embed_client), chunks, k=k)
-    answer = generate_answer(gen_client, build_prompt(item["question"], hits))
+    qvec = stage("embed", search.embed_query, item["question"], client=embed_client)
+    hits = search.top_k(qvec, chunks, k=k)
+    answer = stage("generate", generate_answer, gen_client, build_prompt(item["question"], hits))
     latency = time.perf_counter() - t0          # judge 不算在回應時間裡
 
-    retrieved = [article_key(c) for _, c in hits]
+    retrieved = [a for _, c in hits for a in articles_in(c)]
     expected = set(item["expected_articles"])
     refused = is_refusal(answer, item["lang"])
 
@@ -160,7 +178,8 @@ def evaluate_one(item, chunks, embed_client, gen_client, k, use_judge):
         "answer": answer,
         "refused": refused,
         "latency_s": round(latency, 2),
-        "retrieved": [{"id": c["id"], "score": round(s, 3)} for s, c in hits],
+        "retrieved": [{"id": c["id"], "score": round(s, 3), "injected_from": c.get("injected_from", [])}
+                      for s, c in hits],
         "expected_articles": item["expected_articles"],
     }
 
@@ -172,7 +191,7 @@ def evaluate_one(item, chunks, embed_client, gen_client, k, use_judge):
             # 該回答卻拒答：答案算錯；沒有引用，所以不列入引用正確率（記成 None）
             row.update(correct=False, citations_supported=None, judge_reason="refused")
         elif use_judge:
-            verdict = judge(gen_client, item, hits, answer)
+            verdict = stage("judge", judge, gen_client, item, hits, answer)
             row.update(correct=verdict["correct"],
                        citations_supported=verdict["citations_supported"],
                        key_facts=verdict["key_facts"],
@@ -253,6 +272,8 @@ def main():
     parser.add_argument("--limit", type=int)
     parser.add_argument("--ids", help="逗號分隔，例如 q001,q002")
     parser.add_argument("--no-judge", action="store_true")
+    parser.add_argument("--sleep", type=float, default=2.0,
+                        help="每題之間等幾秒，避免連續請求撞到 429（預設 2 秒）")
     args = parser.parse_args()
 
     with open(GOLDEN_FILE, encoding="utf-8") as f:
@@ -271,7 +292,7 @@ def main():
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     detail_path = RESULTS_DIR / f"{stamp}.jsonl"
 
-    rows = []
+    rows, failed_ids = [], []
     with open(detail_path, "w", encoding="utf-8") as out:
         for n, item in enumerate(items, start=1):
             # 先印出正在跑哪一題：一題可能要十幾秒，沒有輸出會以為程式卡住
@@ -280,7 +301,13 @@ def main():
                 row = evaluate_one(item, chunks, embed_client, gen_client, args.k, not args.no_judge)
             except Exception as e:
                 # 單題失敗（例如重試後還是 429）就記下來跳過，不讓整批白跑
-                print(f"[{n}/{len(items)}] {item['id']} ERROR {e!r}")
+                print(f"[{n}/{len(items)}] {item['id']} ERROR {e}")
+                failed_ids.append(item["id"])
+                if len(failed_ids) >= 3 and not rows:
+                    # 一開始就連續失敗，通常是額度用完或設定錯，後面也會一直失敗，不如先停
+                    print("前 3 題都失敗，先停下來。等幾分鐘再跑，或檢查 GOOGLE_CLOUD_PROJECT / ADC。")
+                    break
+                time.sleep(args.sleep)
                 continue
             rows.append(row)
             out.write(json.dumps(row, ensure_ascii=False) + "\n")
@@ -289,9 +316,11 @@ def main():
             recall = row.get("retrieval_recall")
             recall_txt = f"recall {recall:.2f}" if recall is not None else "refusal q"
             print(f"[{n}/{len(items)}] {mark}{item['id']} {item['category']:<13} {recall_txt}  {row['latency_s']}s")
+            time.sleep(args.sleep)
 
     summary = summarize(rows, args.k, not args.no_judge)
     summary["failed"] = len(items) - len(rows)
+    summary["failed_ids"] = failed_ids
     summary["golden_sha"] = file_sha(GOLDEN_FILE)
     summary_path = RESULTS_DIR / f"{stamp}-summary.json"
     summary_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -305,6 +334,8 @@ def main():
     for cat, m in summary["by_category"].items():
         print(f"  {cat:<14} n={m['n']:<3} retrieval {m['retrieval_hit_rate']}  accuracy {m['answer_accuracy']}")
     print(f"\nDetails: {detail_path}\nSummary: {summary_path}")
+    if failed_ids:
+        print(f"\n{len(failed_ids)} 題失敗，沒有算進分數。補跑：python eval/run_eval.py --ids {','.join(failed_ids)}")
 
 
 if __name__ == "__main__":

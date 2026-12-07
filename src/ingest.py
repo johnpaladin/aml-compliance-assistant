@@ -12,6 +12,7 @@ from pathlib import Path
 
 RAW_DIR = Path("data/raw")
 OUT_FILE = Path("data/chunks.jsonl")
+GLOSSARY_FILE = Path("data/glossary.json")
 MAX_CHARS = 2000          # 超過這個長度的條文，依段落再拆
 EMBED_MODEL = "gemini-embedding-001"
 EMBED_DIM = 768           # 輸出向量維度；768 夠用、檔案小、搜尋快
@@ -64,6 +65,38 @@ def split_long(body, max_chars=MAX_CHARS):
     return pieces
 
 
+def load_glossary():
+    """讀「名詞 → 定義」表。這張表是人工整理、要給法遵人員審過的，不是程式自動猜的。"""
+    if not GLOSSARY_FILE.exists():
+        return []
+    return json.loads(GLOSSARY_FILE.read_text(encoding="utf-8"))
+
+
+def inject_definitions(chunk, glossary):
+    """定義注入：條文只寫「一定金額」，數字寫在第 2 條 → 把定義接在這塊後面。
+
+    - chunk["text"] 保持原文：引用、顯示給使用者看的都是原文。
+    - chunk["context_text"] = 原文 + 用到的定義：拿來做 embedding、給 Gemini 讀。
+    - chunk["injected_from"] 記下定義來自哪一條，eval 和回應都看得到，不會變成黑箱。
+    """
+    used = [g for g in glossary
+            if g["pcode"] == chunk["pcode"]
+            and g["defined_in"] != chunk["article"]           # 定義條文本身不用再注入
+            and re.search(g["pattern"], chunk["text"], flags=re.IGNORECASE)]
+    chunk["context_text"] = chunk["text"]
+    chunk["injected_from"] = []
+    if not used:
+        return
+    lines = []
+    for g in used:
+        lines.append(f'- "{g["term"]}" (Article {g["defined_in"]}): {g["definition"]}')
+        key = f'{g["pcode"]}-{g["defined_in"]}'
+        if key not in chunk["injected_from"]:
+            chunk["injected_from"].append(key)
+    chunk["context_text"] += (f"\n\n[Definitions referenced above, from {chunk['title']}]\n"
+                              + "\n".join(lines))
+
+
 def build_chunks():
     chunks = []
     for path in sorted(RAW_DIR.glob("*_en.md")):
@@ -85,6 +118,9 @@ def build_chunks():
                     # 前面加「法規名稱 + 條號」，embedding 才知道這段屬於哪部法
                     "text": f"{meta['title']}, Article {article_no}\n\n{piece}",
                 })
+    glossary = load_glossary()
+    for c in chunks:
+        inject_definitions(c, glossary)
     return chunks
 
 
@@ -104,8 +140,9 @@ def embed_all(chunks):
     )
     for i, chunk in enumerate(chunks, start=1):
         # 一次送一塊：gemini-embedding-001 每次請求只收一段文字
+        # 用注入定義後的文字做 embedding：問「門檻多少錢」時，帶有 NT$500,000 的那塊才對得上
         resp = client.models.embed_content(
-            model=EMBED_MODEL, contents=chunk["text"], config=config
+            model=EMBED_MODEL, contents=chunk["context_text"], config=config
         )
         chunk["embedding"] = resp.embeddings[0].values
         print(f"[{i}/{len(chunks)}] {chunk['id']}")
@@ -119,10 +156,15 @@ def main():
     chunks = build_chunks()
     lengths = [len(c["text"]) for c in chunks]
     print(f"{len(chunks)} 塊，平均 {sum(lengths) // len(lengths)} 字元，最長 {max(lengths)} 字元")
+    injected = [c for c in chunks if c["injected_from"]]
+    print(f"注入定義：{len(injected)} 塊")
+    for c in injected:
+        print(f"  {c['id']:<22} ← {', '.join(c['injected_from'])}")
 
     if args.dry_run:
-        for c in chunks[:3]:
-            print("-" * 40, c["id"], "\n", c["text"][:200])
+        if injected:
+            print("-" * 40, "範例：", injected[0]["id"])
+            print(injected[0]["context_text"][-400:])
         return
 
     embed_all(chunks)
