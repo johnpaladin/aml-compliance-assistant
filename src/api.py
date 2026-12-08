@@ -23,6 +23,11 @@ GEN_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash")
 # 2026-12 實測：asia-east1 有 embedding、沒有 Gemini 生成模型，
 # 所以生成這一步跨區到東京。送出去的是使用者問題 + 檢索到的公開法條。
 GEN_LOCATION = os.environ.get("GEMINI_LOCATION", "asia-northeast1")
+# 思考等級：minimal / low / medium / high；不設就用模型預設（3.5 Flash 預設 medium）。
+# 思考產生的 tokens 也要付費，而且會拉長回應時間，所以做成可調。
+# 2026-12-08 eval（60 題，v1.3）：minimal 正確率 0.911、medium 0.893；medium 每題多 836 個思考 tokens，
+# 成本約 3.8 倍、p95 延遲 8.5 → 21 秒。所以預設用 minimal。
+GEN_THINKING = os.environ.get("GEMINI_THINKING", "minimal") or None
 
 # 系統指示：把「只能根據提供的法條」「每句都要引用」寫死在這裡，
 # 這是法遵情境的底線，不讓使用者的問題改掉。
@@ -89,18 +94,58 @@ def build_prompt(question, hits):
     return f"Regulation excerpts:\n\n{excerpts}\n\nQuestion: {question}"
 
 
-def generate_answer(client, prompt):
-    from google.genai.types import GenerateContentConfig
+# 拒答固定句，要跟 SYSTEM_PROMPT 裡寫的一致
+REFUSALS = {
+    "en": "The provided regulations do not answer this question.",
+    "zh": "提供的法規沒有回答這個問題。",
+}
 
+
+def question_lang(question):
+    """問題裡有中文字就當中文題，否則當英文題。"""
+    return "zh" if any("\u4e00" <= ch <= "\u9fff" for ch in question) else "en"
+
+
+def fix_refusal_language(question, answer):
+    """模型拒答時，換成題目語言的那一句固定拒答句。
+
+    2026-12-08 eval：思考設 minimal 時，模型常在英文題回中文拒答句。
+    拒答句是固定的，語言可以由程式保證，不必靠模型遵守指示。
+    """
+    if any(r.rstrip("。.") in answer for r in REFUSALS.values()):
+        return REFUSALS[question_lang(question)]
+    return answer
+
+
+def usage_of(resp):
+    """把這次呼叫用了多少 tokens 記下來，eval 用來算每題成本。thoughts 是思考用掉的 tokens。"""
+    u = resp.usage_metadata
+    return {
+        "input": u.prompt_token_count or 0,
+        "output": u.candidates_token_count or 0,
+        "thoughts": u.thoughts_token_count or 0,
+    }
+
+
+def generate(client, prompt, model=None, thinking=None):
+    """產生回答，回傳 (答案, tokens 用量)。model、thinking 沒給就用環境變數的設定。"""
+    from google.genai.types import GenerateContentConfig, ThinkingConfig
+
+    thinking = thinking or GEN_THINKING
     resp = client.models.generate_content(
-        model=GEN_MODEL,
+        model=model or GEN_MODEL,
         contents=prompt,
         config=GenerateContentConfig(
             system_instruction=SYSTEM_PROMPT,
             temperature=0,          # 法遵問答要穩定，同一題每次回答盡量一樣
+            thinking_config=ThinkingConfig(thinking_level=thinking) if thinking else None,
         ),
     )
-    return resp.text
+    return resp.text, usage_of(resp)
+
+
+def generate_answer(client, prompt):
+    return generate(client, prompt)[0]
 
 
 @app.get("/health")
@@ -116,6 +161,7 @@ def ask(req: AskRequest):
         query_vec = search.embed_query(req.question, client=client)
         hits = search.top_k(query_vec, state["chunks"], k=req.top_k)
         answer = generate_answer(state["gen_client"], build_prompt(req.question, hits))
+        answer = fix_refusal_language(req.question, answer)
     except Exception as e:
         # 不把內部錯誤細節直接丟給使用者，只回一般訊息；細節看伺服器 log
         print(f"/ask failed: {e!r}")

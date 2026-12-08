@@ -7,8 +7,8 @@ import os
 
 from google import genai
 
-MODELS = ["gemini-2.5-flash", "gemini-3.5-flash", "gemini-3.7-flash"]
-LOCATIONS = ["asia-east1", "asia-northeast1", "asia-southeast1", "us-central1"]
+MODELS = ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+LOCATIONS = ["asia-east1", "asia-northeast1", "asia-south1", "global"]
 
 project = os.environ["GOOGLE_CLOUD_PROJECT"]
 print(f"project={project}\n")

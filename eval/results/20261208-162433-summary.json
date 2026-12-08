@@ -1,0 +1,86 @@
+{
+  "run_at": "2026-12-08T16:31:51",
+  "questions": 60,
+  "top_k": 3,
+  "model": "gemini-3.5-flash",
+  "thinking": "minimal",
+  "model_location": "asia-northeast1",
+  "judge": "gemini-3.5-flash",
+  "judge_thinking": "low",
+  "tokens": {
+    "generate": {
+      "calls": 60,
+      "total": {
+        "input": 64141,
+        "output": 7679,
+        "thoughts": 0
+      },
+      "per_question": {
+        "input": 1069,
+        "output": 128,
+        "thoughts": 0
+      }
+    },
+    "judge": {
+      "calls": 53,
+      "total": {
+        "input": 84885,
+        "output": 9376,
+        "thoughts": 3423
+      },
+      "per_question": {
+        "input": 1602,
+        "output": 177,
+        "thoughts": 65
+      }
+    }
+  },
+  "metrics": {
+    "retrieval_hit_rate": 0.946,
+    "retrieval_all_found_rate": 0.929,
+    "answer_accuracy": 0.911,
+    "citation_accuracy": 1.0,
+    "correct_refusal_rate": 1.0,
+    "false_refusal_rate": 0.054,
+    "latency_p95_seconds": 6.41
+  },
+  "targets": {
+    "retrieval_hit_rate": 0.9,
+    "answer_accuracy": 0.85,
+    "citation_accuracy": 0.95,
+    "correct_refusal_rate": 0.95,
+    "latency_p95_seconds": 5.0
+  },
+  "passed": {
+    "retrieval_hit_rate": true,
+    "answer_accuracy": true,
+    "citation_accuracy": true,
+    "correct_refusal_rate": true,
+    "latency_p95_seconds": false
+  },
+  "by_category": {
+    "definition": {
+      "n": 8,
+      "retrieval_hit_rate": 0.875,
+      "answer_accuracy": 0.875
+    },
+    "fact": {
+      "n": 27,
+      "retrieval_hit_rate": 0.963,
+      "answer_accuracy": 0.963
+    },
+    "multi_article": {
+      "n": 8,
+      "retrieval_hit_rate": 0.875,
+      "answer_accuracy": 0.625
+    },
+    "procedure": {
+      "n": 13,
+      "retrieval_hit_rate": 1.0,
+      "answer_accuracy": 1.0
+    }
+  },
+  "failed": 0,
+  "failed_ids": [],
+  "golden_sha": "6d9e61f721ea"
+}

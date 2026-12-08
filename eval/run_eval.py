@@ -23,16 +23,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # 讓 `from src import ...` 找得到
 
 from src import search                                              # noqa: E402
-from src.api import GEN_LOCATION, GEN_MODEL, build_prompt, generate_answer   # noqa: E402
+from src.api import (GEN_LOCATION, GEN_MODEL, GEN_THINKING, REFUSALS, build_prompt,  # noqa: E402
+                     fix_refusal_language, generate, usage_of)
 
 GOLDEN_FILE = "eval/golden.jsonl"
 RESULTS_DIR = Path("eval/results")
 
-# 跟 api.py 的 SYSTEM_PROMPT 裡寫死的拒答句一致
-REFUSALS = {
-    "en": "The provided regulations do not answer this question.",
-    "zh": "提供的法規沒有回答這個問題。",
-}
 
 # docs/requirements.md 的暫定目標
 TARGETS = {
@@ -122,8 +118,8 @@ def cited_labels(answer):
     return {int(n) for n in re.findall(r"\[(\d+)\]", answer)}
 
 
-def judge(client, item, hits, answer):
-    from google.genai.types import GenerateContentConfig
+def judge(client, item, hits, answer, model, thinking):
+    from google.genai.types import GenerateContentConfig, ThinkingConfig
 
     # judge 要看到跟模型一樣的內容（含注入的定義），才判得出引用對不對
     excerpts = "\n\n".join(f"[{i}] {c.get('context_text', c['text'])}" for i, (_, c) in enumerate(hits, start=1))
@@ -136,15 +132,16 @@ def judge(client, item, hits, answer):
         answer=answer,
     )
     resp = client.models.generate_content(
-        model=GEN_MODEL,
+        model=model,
         contents=prompt,
         config=GenerateContentConfig(
             temperature=0,
             response_mime_type="application/json",
             response_schema=JUDGE_SCHEMA,
+            thinking_config=ThinkingConfig(thinking_level=thinking) if thinking else None,
         ),
     )
-    return json.loads(resp.text)
+    return json.loads(resp.text), usage_of(resp)
 
 
 class StageError(Exception):
@@ -158,11 +155,13 @@ def stage(name, fn, *args, **kwargs):
         raise StageError(f"{name}: {e!r}"[:300]) from e
 
 
-def evaluate_one(item, chunks, embed_client, gen_client, k, use_judge):
+def evaluate_one(item, chunks, embed_client, gen_client, k, use_judge, cfg):
     t0 = time.perf_counter()
     qvec = stage("embed", search.embed_query, item["question"], client=embed_client)
     hits = search.top_k(qvec, chunks, k=k)
-    answer = stage("generate", generate_answer, gen_client, build_prompt(item["question"], hits))
+    answer, gen_usage = stage("generate", generate, gen_client, build_prompt(item["question"], hits),
+                              cfg["model"], cfg["thinking"])
+    answer = fix_refusal_language(item["question"], answer)   # 跟 /ask 一樣的後處理
     latency = time.perf_counter() - t0          # judge 不算在回應時間裡
 
     retrieved = [a for _, c in hits for a in articles_in(c)]
@@ -178,6 +177,7 @@ def evaluate_one(item, chunks, embed_client, gen_client, k, use_judge):
         "answer": answer,
         "refused": refused,
         "latency_s": round(latency, 2),
+        "gen_usage": gen_usage,
         "retrieved": [{"id": c["id"], "score": round(s, 3), "injected_from": c.get("injected_from", [])}
                       for s, c in hits],
         "expected_articles": item["expected_articles"],
@@ -191,7 +191,8 @@ def evaluate_one(item, chunks, embed_client, gen_client, k, use_judge):
             # 該回答卻拒答：答案算錯；沒有引用，所以不列入引用正確率（記成 None）
             row.update(correct=False, citations_supported=None, judge_reason="refused")
         elif use_judge:
-            verdict = stage("judge", judge, gen_client, item, hits, answer)
+            verdict, row["judge_usage"] = stage("judge", judge, gen_client, item, hits, answer,
+                                                cfg["judge_model"], cfg["judge_thinking"])
             row.update(correct=verdict["correct"],
                        citations_supported=verdict["citations_supported"],
                        key_facts=verdict["key_facts"],
@@ -213,7 +214,20 @@ def rate(values):
     return round(sum(values) / len(values), 3) if values else None
 
 
-def summarize(rows, k, use_judge):
+def token_totals(rows, key):
+    """加總 tokens；思考 tokens 跟 output 一樣按輸出價計費，所以另外列出來看占多少。"""
+    total = {"input": 0, "output": 0, "thoughts": 0}
+    n = 0
+    for r in rows:
+        if key in r:
+            n += 1
+            for f in total:
+                total[f] += r[key][f]
+    per_q = {f: round(v / n) for f, v in total.items()} if n else None
+    return {"calls": n, "total": total, "per_question": per_q}
+
+
+def summarize(rows, k, use_judge, cfg):
     answerable = [r for r in rows if r["should_answer"]]
     refusal = [r for r in rows if not r["should_answer"]]
     latencies = sorted(r["latency_s"] for r in rows)
@@ -251,9 +265,12 @@ def summarize(rows, k, use_judge):
         "run_at": datetime.now().isoformat(timespec="seconds"),
         "questions": len(rows),
         "top_k": k,
-        "model": GEN_MODEL,
+        "model": cfg["model"],
+        "thinking": cfg["thinking"] or "default",
         "model_location": GEN_LOCATION,
-        "judge": GEN_MODEL if use_judge else None,
+        "judge": cfg["judge_model"] if use_judge else None,
+        "judge_thinking": (cfg["judge_thinking"] or "default") if use_judge else None,
+        "tokens": {"generate": token_totals(rows, "gen_usage"), "judge": token_totals(rows, "judge_usage")},
         "metrics": metrics,
         "targets": TARGETS,
         "passed": passed,
@@ -272,6 +289,11 @@ def main():
     parser.add_argument("--limit", type=int)
     parser.add_argument("--ids", help="逗號分隔，例如 q001,q002")
     parser.add_argument("--no-judge", action="store_true")
+    parser.add_argument("--model", default=GEN_MODEL, help="回答用的模型，例如 gemini-3.5-flash-lite")
+    parser.add_argument("--thinking", default=GEN_THINKING, help="minimal / low / medium / high；不給用模型預設")
+    parser.add_argument("--judge-model", default=GEN_MODEL,
+                        help="評分用的模型。比較不同回答模型時，judge 要固定，分數才能比")
+    parser.add_argument("--judge-thinking", default=None)
     parser.add_argument("--sleep", type=float, default=2.0,
                         help="每題之間等幾秒，避免連續請求撞到 429（預設 2 秒）")
     args = parser.parse_args()
@@ -283,6 +305,9 @@ def main():
         items = [i for i in items if i["id"] in wanted]
     if args.limit:
         items = items[: args.limit]
+
+    cfg = {"model": args.model, "thinking": args.thinking,
+           "judge_model": args.judge_model, "judge_thinking": args.judge_thinking}
 
     chunks = search.load_chunks()
     embed_client = search.make_client()                 # embedding：台灣
@@ -298,7 +323,7 @@ def main():
             # 先印出正在跑哪一題：一題可能要十幾秒，沒有輸出會以為程式卡住
             print(f"[{n}/{len(items)}] {item['id']} running...", end="\r", flush=True)
             try:
-                row = evaluate_one(item, chunks, embed_client, gen_client, args.k, not args.no_judge)
+                row = evaluate_one(item, chunks, embed_client, gen_client, args.k, not args.no_judge, cfg)
             except Exception as e:
                 # 單題失敗（例如重試後還是 429）就記下來跳過，不讓整批白跑
                 print(f"[{n}/{len(items)}] {item['id']} ERROR {e}")
@@ -318,7 +343,7 @@ def main():
             print(f"[{n}/{len(items)}] {mark}{item['id']} {item['category']:<13} {recall_txt}  {row['latency_s']}s")
             time.sleep(args.sleep)
 
-    summary = summarize(rows, args.k, not args.no_judge)
+    summary = summarize(rows, args.k, not args.no_judge, cfg)
     summary["failed"] = len(items) - len(rows)
     summary["failed_ids"] = failed_ids
     summary["golden_sha"] = file_sha(GOLDEN_FILE)
@@ -333,6 +358,11 @@ def main():
     print("\nBy category:")
     for cat, m in summary["by_category"].items():
         print(f"  {cat:<14} n={m['n']:<3} retrieval {m['retrieval_hit_rate']}  accuracy {m['answer_accuracy']}")
+    print(f"\nModel: {summary['model']} (thinking {summary['thinking']})  judge: {summary['judge']}")
+    for step, t in summary["tokens"].items():
+        if t["per_question"]:
+            pq = t["per_question"]
+            print(f"  {step:<9} tokens/question  input {pq['input']}  output {pq['output']}  thoughts {pq['thoughts']}")
     print(f"\nDetails: {detail_path}\nSummary: {summary_path}")
     if failed_ids:
         print(f"\n{len(failed_ids)} 題失敗，沒有算進分數。補跑：python eval/run_eval.py --ids {','.join(failed_ids)}")
