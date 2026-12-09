@@ -1,0 +1,64 @@
+{
+  "run_at": "2026-12-09T13:06:27",
+  "questions": 1,
+  "top_k": 3,
+  "model": "openai/gpt-oss-120b-maas",
+  "thinking": "default",
+  "model_location": "global",
+  "judge": null,
+  "judge_thinking": null,
+  "tokens": {
+    "generate": {
+      "calls": 1,
+      "total": {
+        "input": 1234,
+        "output": 229,
+        "thoughts": 0
+      },
+      "per_question": {
+        "input": 1234,
+        "output": 229,
+        "thoughts": 0
+      }
+    },
+    "judge": {
+      "calls": 0,
+      "total": {
+        "input": 0,
+        "output": 0,
+        "thoughts": 0
+      },
+      "per_question": null
+    }
+  },
+  "metrics": {
+    "retrieval_hit_rate": 1.0,
+    "retrieval_all_found_rate": 1.0,
+    "answer_accuracy": null,
+    "citation_accuracy": null,
+    "correct_refusal_rate": null,
+    "false_refusal_rate": 0.0,
+    "latency_p95_seconds": 7.25
+  },
+  "targets": {
+    "retrieval_hit_rate": 0.9,
+    "answer_accuracy": 0.85,
+    "citation_accuracy": 0.95,
+    "correct_refusal_rate": 0.95,
+    "latency_p95_seconds": 5.0
+  },
+  "passed": {
+    "retrieval_hit_rate": true,
+    "latency_p95_seconds": false
+  },
+  "by_category": {
+    "definition": {
+      "n": 1,
+      "retrieval_hit_rate": 1.0,
+      "answer_accuracy": null
+    }
+  },
+  "failed": 0,
+  "failed_ids": [],
+  "golden_sha": "6d9e61f721ea"
+}

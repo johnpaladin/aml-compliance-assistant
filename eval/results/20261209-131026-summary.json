@@ -1,0 +1,86 @@
+{
+  "run_at": "2026-12-09T13:17:01",
+  "questions": 60,
+  "top_k": 3,
+  "model": "openai/gpt-oss-120b-maas",
+  "thinking": "default",
+  "model_location": "global",
+  "judge": "gemini-3.5-flash",
+  "judge_thinking": "low",
+  "tokens": {
+    "generate": {
+      "calls": 60,
+      "total": {
+        "input": 67049,
+        "output": 17557,
+        "thoughts": 0
+      },
+      "per_question": {
+        "input": 1117,
+        "output": 293,
+        "thoughts": 0
+      }
+    },
+    "judge": {
+      "calls": 56,
+      "total": {
+        "input": 86839,
+        "output": 10138,
+        "thoughts": 7206
+      },
+      "per_question": {
+        "input": 1551,
+        "output": 181,
+        "thoughts": 129
+      }
+    }
+  },
+  "metrics": {
+    "retrieval_hit_rate": 0.946,
+    "retrieval_all_found_rate": 0.929,
+    "answer_accuracy": 0.768,
+    "citation_accuracy": 0.946,
+    "correct_refusal_rate": 1.0,
+    "false_refusal_rate": 0.0,
+    "latency_p95_seconds": 3.73
+  },
+  "targets": {
+    "retrieval_hit_rate": 0.9,
+    "answer_accuracy": 0.85,
+    "citation_accuracy": 0.95,
+    "correct_refusal_rate": 0.95,
+    "latency_p95_seconds": 5.0
+  },
+  "passed": {
+    "retrieval_hit_rate": true,
+    "answer_accuracy": false,
+    "citation_accuracy": false,
+    "correct_refusal_rate": true,
+    "latency_p95_seconds": true
+  },
+  "by_category": {
+    "definition": {
+      "n": 8,
+      "retrieval_hit_rate": 0.875,
+      "answer_accuracy": 0.625
+    },
+    "fact": {
+      "n": 27,
+      "retrieval_hit_rate": 0.963,
+      "answer_accuracy": 0.778
+    },
+    "multi_article": {
+      "n": 8,
+      "retrieval_hit_rate": 0.875,
+      "answer_accuracy": 0.5
+    },
+    "procedure": {
+      "n": 13,
+      "retrieval_hit_rate": 1.0,
+      "answer_accuracy": 1.0
+    }
+  },
+  "failed": 0,
+  "failed_ids": [],
+  "golden_sha": "6d9e61f721ea"
+}
