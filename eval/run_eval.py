@@ -6,6 +6,8 @@
     python eval/run_eval.py --limit 3        # 先跑 3 題試試
     python eval/run_eval.py --ids q001,q002  # 只跑指定題目
     python eval/run_eval.py --no-judge       # 只算檢索與拒答，不呼叫 judge（省額度）
+    python eval/run_eval.py --model openai/gpt-oss-120b-maas   # 換成開放模型（要先 pip install openai）
+    python eval/run_eval.py --ids-file eval/ci_ids.txt --ci    # CI 用：20 題抽樣，沒過門檻就回傳失敗
 
 輸出：
     eval/results/<時間>.jsonl         每題的明細（答案、檢索到哪些條、judge 怎麼判）
@@ -14,6 +16,7 @@
 import argparse
 import hashlib
 import json
+import os
 import re
 import sys
 import time
@@ -22,9 +25,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # 讓 `from src import ...` 找得到
 
-from src import search                                              # noqa: E402
-from src.api import (GEN_LOCATION, GEN_MODEL, GEN_THINKING, REFUSALS, build_prompt,  # noqa: E402
-                     fix_refusal_language, generate, usage_of)
+from src import open_models, search                                 # noqa: E402
+from src.api import (GEN_LOCATION, GEN_MODEL, GEN_THINKING, REFUSALS, SYSTEM_PROMPT,  # noqa: E402
+                     build_prompt, fix_refusal_language, generate, usage_of)
 
 GOLDEN_FILE = "eval/golden.jsonl"
 RESULTS_DIR = Path("eval/results")
@@ -37,6 +40,16 @@ TARGETS = {
     "citation_accuracy": 0.95,
     "correct_refusal_rate": 0.95,
     "latency_p95_seconds": 5.0,
+}
+
+# CI 的門檻：只有 20 題，錯 1 題就差 5 個百分點，所以比 TARGETS 寬，留一題的空間。
+# 基準（2026-12-08，3.5 Flash minimal）：這 20 題答對率 0.889、引用 1.0、拒答 1.0、誤拒 0。
+# 延遲不當門檻：GitHub 的機器在美國，網路延遲跟正式環境不同，只記錄不擋。
+CI_GATES = {
+    "answer_accuracy": (">=", 0.80),       # 18 題可答題最多再錯 1 題
+    "citation_accuracy": (">=", 0.95),
+    "correct_refusal_rate": (">=", 1.0),   # 拒答題一定要拒答
+    "false_refusal_rate": ("<=", 0.12),    # 最多誤拒 2 題
 }
 
 JUDGE_PROMPT = """You are grading a compliance Q&A assistant for a Taiwanese bank.
@@ -159,8 +172,12 @@ def evaluate_one(item, chunks, embed_client, gen_client, k, use_judge, cfg):
     t0 = time.perf_counter()
     qvec = stage("embed", search.embed_query, item["question"], client=embed_client)
     hits = search.top_k(qvec, chunks, k=k)
-    answer, gen_usage = stage("generate", generate, gen_client, build_prompt(item["question"], hits),
-                              cfg["model"], cfg["thinking"])
+    prompt = build_prompt(item["question"], hits)     # 不管哪個模型，題目和法條都一樣
+    if cfg["open_client"]:
+        answer, gen_usage = stage("generate", cfg["open_client"].generate, SYSTEM_PROMPT, prompt,
+                                  cfg["model"], cfg["thinking"])
+    else:
+        answer, gen_usage = stage("generate", generate, gen_client, prompt, cfg["model"], cfg["thinking"])
     answer = fix_refusal_language(item["question"], answer)   # 跟 /ask 一樣的後處理
     latency = time.perf_counter() - t0          # judge 不算在回應時間裡
 
@@ -267,7 +284,7 @@ def summarize(rows, k, use_judge, cfg):
         "top_k": k,
         "model": cfg["model"],
         "thinking": cfg["thinking"] or "default",
-        "model_location": GEN_LOCATION,
+        "model_location": cfg["location"],
         "judge": cfg["judge_model"] if use_judge else None,
         "judge_thinking": (cfg["judge_thinking"] or "default") if use_judge else None,
         "tokens": {"generate": token_totals(rows, "gen_usage"), "judge": token_totals(rows, "judge_usage")},
@@ -276,6 +293,36 @@ def summarize(rows, k, use_judge, cfg):
         "passed": passed,
         "by_category": by_category,
     }
+
+
+def check_gates(summary):
+    """回傳 [(指標, 數值, 門檻, 是否通過)]；有題目跑失敗（例如 429）也算不通過，不能少算題目就過關。"""
+    results = []
+    for name, (op, limit) in CI_GATES.items():
+        value = summary["metrics"].get(name)
+        ok = value is not None and (value >= limit if op == ">=" else value <= limit)
+        results.append((name, value, f"{op} {limit}", ok))
+    results.append(("failed_questions", summary["failed"], "== 0", summary["failed"] == 0))
+    return results
+
+
+def write_step_summary(summary, gates, detail_rows):
+    """在 GitHub Actions 的執行頁面顯示結果表（環境變數 GITHUB_STEP_SUMMARY 是 GitHub 提供的檔案路徑）。"""
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not path:
+        return
+    lines = [f"## Eval: {summary['questions']} 題，{summary['model']}（thinking {summary['thinking']}）", "",
+             "| 指標 | 數值 | 門檻 | 結果 |", "| --- | --- | --- | --- |"]
+    for name, value, limit, ok in gates:
+        lines.append(f"| {name} | {value} | {limit} | {'✅' if ok else '❌'} |")
+    lines.append(f"| latency_p95_seconds | {summary['metrics']['latency_p95_seconds']} | 只記錄 | |")
+    wrong = [r for r in detail_rows if r.get("correct") is False or r.get("correct_refusal") is False]
+    if wrong:
+        lines += ["", "### 答錯的題目", ""]
+        lines += [f"- {r['id']}（{r['category']}）：{r.get('judge_reason', '')[:150]}" for r in wrong]
+    lines.append(f"\ngolden_sha `{summary['golden_sha']}`")
+    with open(path, "a", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
 
 
 def file_sha(path):
@@ -288,9 +335,13 @@ def main():
     parser.add_argument("--k", type=int, default=search.TOP_K)
     parser.add_argument("--limit", type=int)
     parser.add_argument("--ids", help="逗號分隔，例如 q001,q002")
+    parser.add_argument("--ids-file", help="一行一個題號的檔案，# 後面是註解，例如 eval/ci_ids.txt")
+    parser.add_argument("--ci", action="store_true", help="依 CI_GATES 判斷，沒過就回傳失敗（exit code 1）")
     parser.add_argument("--no-judge", action="store_true")
-    parser.add_argument("--model", default=GEN_MODEL, help="回答用的模型，例如 gemini-3.5-flash-lite")
-    parser.add_argument("--thinking", default=GEN_THINKING, help="minimal / low / medium / high；不給用模型預設")
+    parser.add_argument("--model", default=GEN_MODEL,
+                        help="回答用的模型，例如 gemini-3.5-flash-lite 或 openai/gpt-oss-120b-maas")
+    parser.add_argument("--thinking", default=None,
+                        help="Gemini：minimal / low / medium / high（預設同 /ask）；gpt-oss：low / medium / high（預設用模型的）")
     parser.add_argument("--judge-model", default=GEN_MODEL,
                         help="評分用的模型。比較不同回答模型時，judge 要固定，分數才能比")
     parser.add_argument("--judge-thinking", default=None)
@@ -300,14 +351,27 @@ def main():
 
     with open(GOLDEN_FILE, encoding="utf-8") as f:
         items = [json.loads(line) for line in f if line.strip()]
-    if args.ids:
-        wanted = set(args.ids.split(","))
+    wanted = set(args.ids.split(",")) if args.ids else set()
+    if args.ids_file:
+        with open(args.ids_file, encoding="utf-8") as f:
+            wanted |= {line.split("#")[0].strip() for line in f} - {""}
+    if wanted:
+        missing = wanted - {i["id"] for i in items}
+        if missing:
+            sys.exit(f"測試集裡找不到這些題號：{sorted(missing)}")
         items = [i for i in items if i["id"] in wanted]
     if args.limit:
         items = items[: args.limit]
 
-    cfg = {"model": args.model, "thinking": args.thinking,
-           "judge_model": args.judge_model, "judge_thinking": args.judge_thinking}
+    is_open = open_models.is_open_model(args.model)
+    # judge 一律用 Gemini（--judge-model），換回答模型時評分標準才不會跟著變
+    cfg = {"model": args.model,
+           "thinking": args.thinking if (args.thinking or is_open) else GEN_THINKING,
+           "judge_model": args.judge_model, "judge_thinking": args.judge_thinking,
+           "open_client": open_models.OpenModelClient() if is_open else None,
+           "location": open_models.OPEN_MODEL_LOCATION if is_open else GEN_LOCATION}
+    if cfg["open_client"]:
+        cfg["location"] = cfg["open_client"].location
 
     chunks = search.load_chunks()
     embed_client = search.make_client()                 # embedding：台灣
@@ -366,6 +430,15 @@ def main():
     print(f"\nDetails: {detail_path}\nSummary: {summary_path}")
     if failed_ids:
         print(f"\n{len(failed_ids)} 題失敗，沒有算進分數。補跑：python eval/run_eval.py --ids {','.join(failed_ids)}")
+
+    if args.ci:
+        gates = check_gates(summary)
+        write_step_summary(summary, gates, rows)
+        print("\n== CI gates ==")
+        for name, value, limit, ok in gates:
+            print(f"{name:<22} {value!s:<8} {limit:<8} {'PASS' if ok else 'FAIL'}")
+        if not all(ok for *_, ok in gates):
+            sys.exit(1)      # 讓 GitHub Actions 這一步失敗，後面的部署就不會跑
 
 
 if __name__ == "__main__":

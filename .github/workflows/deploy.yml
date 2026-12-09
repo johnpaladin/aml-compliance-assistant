@@ -27,7 +27,15 @@ env:
   IMAGE: asia-east1-docker.pkg.dev/fde-compliance-rag/aml-assistant/api
 
 jobs:
+  # 部署前先跑 20 題 eval（eval.yml），沒過門檻就停在這裡，不會部署
+  eval:
+    uses: ./.github/workflows/eval.yml
+    permissions:
+      contents: read
+      id-token: write
+
   deploy:
+    needs: eval
     runs-on: ubuntu-latest    # GitHub 提供的全新 Linux 機器，跑完就丟
     steps:
       # 1. 拉程式碼（等於 git clone）

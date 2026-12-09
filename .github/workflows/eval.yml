@@ -1,0 +1,71 @@
+name: Eval
+
+# 三種觸發方式：
+# 1. 被 deploy.yml 呼叫（workflow_call）：改到程式或資料時，部署前先跑 20 題，沒過就不部署
+# 2. 只改測試集（eval/**）時自己跑：確認新題目、新門檻沒有問題（不部署）
+# 3. 在 GitHub 網頁上手動按「Run workflow」：可以選跑完整 60 題、換模型
+on:
+  workflow_call:
+  push:
+    branches: [main]
+    paths:
+      - "eval/**"
+      - "!eval/results/**"
+      - "!eval/**.md"
+  workflow_dispatch:
+    inputs:
+      full:
+        description: "跑完整 60 題（否則只跑 eval/ci_ids.txt 的 20 題）"
+        type: boolean
+        default: false
+      model:
+        description: "回答用的模型（留空用預設 gemini-3.5-flash）"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+  id-token: write          # WIF：讓 GitHub 能簽發身分證明給 GCP
+
+env:
+  GOOGLE_CLOUD_PROJECT: fde-compliance-rag
+  GOOGLE_CLOUD_LOCATION: asia-east1    # embedding：台灣；生成用 src/api.py 的預設（東京）
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      # 扮演 github-eval：只能呼叫模型（aiplatform.user），不能部署
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/277804381234/locations/global/workloadIdentityPools/github/providers/aml-repo
+          service_account: github-eval@fde-compliance-rag.iam.gserviceaccount.com
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      # 手動觸發時才看 inputs；push 和被呼叫時 inputs 是空的，就跑 20 題、預設模型
+      - name: Run eval
+        run: |
+          ARGS="--judge-thinking low --ci"
+          if [ "${{ inputs.full }}" != "true" ]; then ARGS="$ARGS --ids-file eval/ci_ids.txt"; fi
+          if [ -n "${{ inputs.model }}" ]; then
+            ARGS="$ARGS --model ${{ inputs.model }}"
+            case "${{ inputs.model }}" in */*) pip install openai ;; esac
+          fi
+          python eval/run_eval.py $ARGS
+
+      # 不管過不過都把明細存下來，失敗時才查得到是哪幾題錯
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: eval-results-${{ github.run_id }}
+          path: eval/results/
+          retention-days: 30
